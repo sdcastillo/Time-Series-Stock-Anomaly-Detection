@@ -1,43 +1,28 @@
 library(shiny)
 
 shinyUI(fluidPage(
-  
   titlePanel("Stock Anomaly Detection"),
-  
   sidebarLayout(
     sidebarPanel(
-      textInput("ticker", 
-                "Stock Ticker Symbol:", 
-                value = "META"),
-      
-      dateRangeInput("dateRange",
-                     "Date Range:",
-                     start = "2014-01-01",
-                     end = "2014-02-01",
-                     format = "yyyy-mm-dd"),
-      
-      sliderInput("alpha",
-                  "Anomaly Sensitivity (alpha):",
-                  min = 0.01,
-                  max = 0.5,
-                  value = 0.05,
-                  step = 0.01),
-      
+      textInput("ticker", "Ticker symbol:", value = "META"),
+      dateRangeInput("dates", "Date range:",
+                     start = Sys.Date() - 365, end = Sys.Date()),
+      sliderInput("alpha", "Significance level (alpha):",
+                  min = 0.001, max = 0.2, value = 0.01, step = 0.001),
+      actionButton("go", "Run", class = "btn-primary"),
       hr(),
-      
-      helpText("This app detects anomalies in stock prices using ARIMA modeling."),
-      helpText("Higher alpha values = fewer anomalies detected."),
-      helpText("Note: FB is now META")
+      helpText("Fits ARIMA to log prices and flags days whose residual is extreme."),
+      helpText("Lower alpha = fewer anomalies."),
+      downloadButton("dl", "Download anomalies (CSV)")
     ),
-    
     mainPanel(
+      uiOutput("msg"),
       tabsetPanel(
-        tabPanel("Anomaly Plot", 
-                 plotOutput("distPlot", height = "500px")),
-        
+        tabPanel("Anomaly plot", plotOutput("main", height = 500)),
         tabPanel("Details",
-                 uiOutput("selectUI"),
-                 plotOutput("quantPlot", height = "500px"))
+                 uiOutput("pick"),
+                 plotOutput("detail", height = 450)),
+        tabPanel("Table", tableOutput("tbl"))
       )
     )
   )

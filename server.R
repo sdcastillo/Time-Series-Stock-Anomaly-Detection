@@ -1,126 +1,74 @@
 library(shiny)
-library(zoo)
 library(quantmod)
 library(forecast)
-library(lubridate)
 library(ggplot2)
-library(dplyr)
 
-# Function to fit ARIMA model, detect largest residuals, and create plot
-detect_anom = function(cur_symb = "META", 
-                       alpha = 0.05, 
-                       start.date = "2014-01-01",
-                       end.date = "2025-02-01"){  
-  
-  tryCatch({
-    # Download stock data
-    getSymbols(cur_symb, from = start.date, to = end.date, auto.assign = TRUE, env = .GlobalEnv)
-    cur_data = get(cur_symb, envir = .GlobalEnv)[, 6]
-    
-    # Create date sequence matching actual data length
-    dates = index(cur_data)
-    
-    # Fit model to the log of the adjusted closing price
-    model = auto.arima(log(as.numeric(cur_data)))
-    estimate = fitted(model)
-    
-    # Outliers are classified by those above the sensitivity level
-    anom_index = which(residuals(model) > alpha) 
-    
-    if(length(anom_index) > 0){
-      anom_dates = dates[anom_index]
-      
-      mydata = data.frame(date = dates, value = as.numeric(cur_data))
-      points = data.frame(date = anom_dates, value = as.numeric(cur_data)[anom_index])
-      
-      point.size = pmax(residuals(model)[anom_index] * 100, 2)
-      
-      # Create plot
-      ggplot_1 = 
-        ggplot(mydata, aes(date, value)) +
-        geom_line(col = "chartreuse4") + 
-        geom_point(data = points, aes(date, value), size = point.size, col = "red", alpha = 0.5) + 
-        geom_text(data = points, aes(date, value), hjust = 0, vjust = -0.5, 
-                  label = format(points$date, "%Y-%m-%d"), size = 3) + 
-        ggtitle(paste(cur_symb, "adjusted closing price")) +
-        xlab("Date") + 
-        ylab("Adjusted Close (USD)") + 
-        theme_linedraw() + 
-        theme(axis.text = element_text(size = 12),
-              axis.title = element_text(size = 14, face = "bold"))
-    } else {
-      mydata = data.frame(date = dates, value = as.numeric(cur_data))
-      ggplot_1 = 
-        ggplot(mydata, aes(date, value)) +
-        geom_line(col = "chartreuse4") + 
-        ggtitle(paste(cur_symb, "adjusted closing price - No anomalies detected")) +
-        xlab("Date") + 
-        ylab("Adjusted Close (USD)") + 
-        theme_linedraw()
-      
-      anom_dates = character(0)
-    }
-    
-    output = list(date = anom_dates, plot = ggplot_1, model = model)  
-    return(output)
-    
-  }, error = function(e){
-    return(list(date = character(0), 
-                plot = ggplot() + ggtitle(paste("Error:", e$message)),
-                model = NULL))
-  })
-}
-
-# Creates stock info for "details" page
-stockinfo = function(ticker, date){
-  tryCatch({
-    start.date = ymd(date) - months(1)
-    end.date = ymd(date) + months(1)
-    
-    getSymbols(ticker, from = start.date, to = end.date, auto.assign = TRUE, env = .GlobalEnv)
-    chartSeries(get(ticker, envir = .GlobalEnv), 
-                name = ticker, 
-                theme = "white")
-  }, error = function(e){
-    plot.new()
-    text(0.5, 0.5, paste("Error loading chart:", e$message))
-  })
-}
-
-# Define server logic
 shinyServer(function(input, output, session) {
-  
-  # Reactive data input
-  dataInput <- reactive({
-    req(input$ticker, input$dateRange)
-    detect_anom(cur_symb = input$ticker,
-                alpha = input$alpha,
-                start.date = input$dateRange[1],
-                end.date = input$dateRange[2])
+
+  result <- eventReactive(input$go, ignoreNULL = FALSE, {
+    tk <- toupper(trimws(input$ticker))
+    validate(need(nzchar(tk), "Enter a ticker."))
+    xt <- tryCatch(
+      suppressWarnings(getSymbols(tk, src = "yahoo", auto.assign = FALSE,
+                                  from = input$dates[1], to = input$dates[2])),
+      error = function(e) NULL)
+    validate(need(!is.null(xt) && nrow(xt) > 30,
+                  paste("No usable data for", tk, "- need at least 30 trading days.")))
+    df <- data.frame(date = index(xt),
+                     close = as.numeric(Ad(xt)),
+                     volume = as.numeric(Vo(xt)))
+    df <- df[is.finite(df$close) & df$close > 0, ]
+    fit <- auto.arima(log(df$close))
+    res <- as.numeric(residuals(fit))
+    df$z <- (res - median(res)) / (1.4826 * mad(res, constant = 1))
+    df$anomaly <- abs(df$z) > qnorm(1 - input$alpha / 2)
+    list(df = df, ticker = tk, order = arimaorder(fit))
   })
-  
-  output$distPlot <- renderPlot({
-    dataInput()$plot
+
+  output$msg <- renderUI({
+    r <- result()
+    helpText(sprintf("%s: ARIMA(%s), %d anomalies in %d days.",
+                     r$ticker, paste(r$order[1:3], collapse = ","),
+                     sum(r$df$anomaly), nrow(r$df)))
   })
-  
-  # Reactive input selection for anomaly dates
-  output$selectUI <- renderUI({
-    dates = dataInput()$date
-    if(length(dates) > 0){
-      selectInput("anomDates", "Select date", as.character(dates))
-    } else {
-      selectInput("anomDates", "Select date", choices = "No anomalies detected")
-    }
+
+  output$main <- renderPlot({
+    r <- result(); df <- r$df
+    ggplot(df, aes(date, close)) +
+      geom_line(color = "grey30") +
+      geom_point(data = df[df$anomaly, ], color = "red", size = 3) +
+      labs(title = paste(r$ticker, "adjusted close"), x = NULL, y = "Price") +
+      theme_minimal(base_size = 14)
   })
-  
-  output$quantPlot <- renderPlot({
-    req(input$anomDates)
-    if(input$anomDates != "No anomalies detected"){
-      stockinfo(ticker = input$ticker, date = input$anomDates)
-    } else {
-      plot.new()
-      text(0.5, 0.5, "No anomalies to display")
-    }
+
+  output$pick <- renderUI({
+    df <- result()$df
+    d <- df$date[df$anomaly]
+    validate(need(length(d) > 0, "No anomalies at this sensitivity."))
+    selectInput("sel", "Anomaly date:", choices = as.character(d))
   })
-  
+
+  output$detail <- renderPlot({
+    req(input$sel)
+    df <- result()$df; d <- as.Date(input$sel)
+    w <- df[df$date >= d - 60 & df$date <= d + 60, ]
+    ggplot(w, aes(date, close)) +
+      geom_line() +
+      geom_vline(xintercept = d, color = "red", linetype = "dashed") +
+      labs(title = paste("Window around", d), x = NULL, y = "Price") +
+      theme_minimal(base_size = 14)
+  })
+
+  anomalies <- reactive({
+    df <- result()$df
+    out <- df[df$anomaly, c("date", "close", "volume", "z")]
+    out$date <- as.character(out$date)
+    out
+  })
+
+  output$tbl <- renderTable(anomalies())
+
+  output$dl <- downloadHandler(
+    filename = function() paste0(result()$ticker, "_anomalies.csv"),
+    content = function(f) write.csv(anomalies(), f, row.names = FALSE))
 })
